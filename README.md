@@ -1,20 +1,23 @@
 # e2e-test-feature
 
-A [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) that guides Claude through writing a comprehensive Node.js end-to-end test for a VPay / Veil backend feature — API endpoints, database records, worker logic, and Redis streams — against either a local stack or the team dev servers via SSH tunnels.
+A [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) that guides Claude through writing a comprehensive end-to-end test for a backend feature — API endpoints, database records, worker logic, and message-queue interactions — against either a local stack or a remote dev server via SSH tunnels.
+
+**Self-configuring.** On first use in a new project, the skill auto-explores the repo, asks a short interview, and writes a project-specific config file to `~/.claude/skills/e2e-test-feature/projects/<repo>.md`. Every later run reads that file and skips straight to the test. No global placeholders to fill in.
 
 ## What it does
 
-When you ask Claude to "write e2e tests" / "e2e test this feature" inside a `vpay-backend` or `veil-backend` checkout, this skill takes over and:
+When you ask Claude to "write e2e tests" / "e2e test this feature" inside any backend repo, this skill takes over and:
 
-1. **Asks where to run** — local stack or dev server (and collects SSH / port / credential details if dev server).
-2. **Explores the feature** — handlers, queries, migrations, workers, Redis streams, route registration.
-3. **Generates a test script** under `test-scripts/e2e-<feature>/` with `pg` + `ioredis`, admin JWT auth, and DB/Redis cleanup.
-4. **Sets up infra** — SSH tunnels (with the correct `0.0.0.0` vs `127.0.0.1` quirk per backend), live-fetches the server's JWT private key with your permission, mints an admin token.
-5. **Iterates until green** — with a built-in gotchas table (pgx JSONB quirks, enum LIKE casts, bigint handling, FK constraints, etc.).
+1. **Loads or bootstraps the project config** — detects stack (Go / Node / Python / …), framework, handler/migration paths, DB driver, queue, auth scheme. Confirms findings with you and saves them.
+2. **Asks where to run** — local stack or dev server (SSH tunnels per your config).
+3. **Explores the feature** — handlers, queries, migrations, workers, queue streams, route registration.
+4. **Generates a test script** in the conventional directory for your project, reading all secrets from env vars (never inlined).
+5. **Sets up infra** — opens and probes tunnels, mints admin auth per your config (with permission to fetch server signing keys live, if needed).
+6. **Iterates until green** — and appends any new project-specific gotchas to your config so the skill gets smarter over time.
 
 ## Installation
 
-Drop the `SKILL.md` into your Claude Code skills directory:
+Drop `SKILL.md` into your Claude Code skills directory:
 
 ```bash
 mkdir -p ~/.claude/skills/e2e-test-feature
@@ -28,31 +31,34 @@ Or clone:
 git clone https://github.com/shyn48/e2e-test-feature.git ~/.claude/skills/e2e-test-feature
 ```
 
-Restart Claude Code (or start a new session) — the skill is auto-discovered from the directory.
+Restart Claude Code (or start a new session) — the skill is auto-discovered.
 
-## Before you use it
+## First-run experience
 
-The published `SKILL.md` has team-specific secrets redacted. You'll need to fill in your own values, either inline or by exporting them as environment variables before invoking the skill:
+1. In any backend repo, ask Claude: *"write e2e tests for X"*.
+2. The skill detects no project config exists, scans the repo, and asks you ~8 short questions (stack confirmation, paths, dev server SSH alias, auth scheme, known gotchas).
+3. It writes `~/.claude/skills/e2e-test-feature/projects/<your-repo>.md`.
+4. From then on, every `"e2e test …"` request reuses that file. The interview never repeats unless you delete the file.
 
-| Placeholder | What it is | Where to get it |
-|-------------|------------|-----------------|
-| `<DB_PASSWORD>` | Postgres password for the dev server | Team password vault |
-| `<REDIS_PASSWORD>` | Redis password for the dev server | Team password vault |
-| `<ADMIN_API_KEY>` | Admin API key used by core-api | Backend `.env.local` |
-| `<ADMIN_USER_ID>` | A valid admin user ID on the target backend | DB or team lead |
-| `<ADMIN_EMAIL>` | Email field for the minted JWT | DB or team lead |
+## Subsequent runs
 
-You'll also need SSH access configured as the host aliases `vpay` and `veil-dev` in `~/.ssh/config`, plus the corresponding private keys.
+Just say *"e2e test feature X"* — the skill reads your project config, asks only the per-run question (local vs dev server), and goes.
 
-## How to invoke
+To update the config (host changed, you discovered a new gotcha, paths moved), edit the markdown file by hand. It's re-read every run.
 
-Any of these in Claude Code inside a backend repo will trigger it:
+## Secrets policy
+
+The project config file is designed to be safe to commit if you want — it contains **no secrets**, only env-var references like `$DB_PASSWORD`. You're expected to export those before running a test.
+
+If you'd rather not commit it, the default location (`~/.claude/skills/...`) is outside the repo anyway.
+
+## Trigger phrases
+
+Any of these in Claude Code inside a backend repo will invoke the skill:
 
 - "Write e2e tests for the referral cap feature"
 - "e2e test what we just built"
 - "End to end test this flow"
-
-The skill will ask you local vs dev server before doing anything else.
 
 ## License
 

@@ -1,371 +1,245 @@
 ---
 name: e2e-test-feature
-description: Use when user says "e2e test", "end to end test", "write e2e tests", "test the feature", or wants a comprehensive JS-based e2e test script that validates APIs, DB records, worker behavior, and Redis streams for a VPay/Veil backend feature
+description: Use when user says "e2e test", "end to end test", "write e2e tests", "test the feature", or wants a comprehensive script that validates APIs, DB records, worker behavior, and message-queue interactions for a backend feature. Self-configures per project on first use.
 ---
 
 # E2E Feature Test Generator
 
 ## Overview
 
-Write a comprehensive Node.js e2e test script that validates a backend feature end-to-end: API endpoints, database record changes, worker logic simulation, and Redis stream interactions. The test connects directly to the dev server DB via SSH tunnel and exercises the real system.
+Write a comprehensive end-to-end test script that validates a backend feature: API endpoints, database record changes, worker logic, and message-queue interactions (Redis streams, Kafka, RabbitMQ, etc.).
 
-There are **two separate backend repositories and dev servers**:
-- **vpay** (`vpay-backend`, SSH host `vpay`) — main VPay application
-- **veil** (`veil-backend`, SSH host `veil-dev`) — separate service with its own server
-
-Each has its own SSH key, database, and JWT key pair. The correct server is determined by which repo you're working in.
+**Self-configuring:** on first use in a new project, the skill interviews the user and auto-explores the repo to build a project-specific config file. On subsequent uses it reads the file and runs the workflow without re-asking.
 
 ## When to Use
 
 - "e2e test", "end to end test", "write e2e tests for X"
 - "test the feature", "test what we just built"
-- After completing a feature that involves APIs + workers + DB changes
-- When user wants to verify the full flow before merging
+- After completing a feature that touches APIs + workers + DB
+- When verifying a full flow before merging
 
-**When NOT to use:** Unit tests, Go integration tests, quick API smoke tests.
+**When NOT to use:** unit tests, single-layer integration tests, quick API smoke tests.
 
 ## Workflow
 
 ```dot
 digraph e2e_flow {
   "User requests e2e test" [shape=doublecircle];
+  "Project config exists?" [shape=diamond];
+  "Bootstrap: explore + interview" [shape=box];
+  "Write project config file" [shape=box];
   "Ask: local or dev server?" [shape=diamond];
   "Collect dev server config" [shape=box];
-  "Identify backend (vpay vs veil)" [shape=box];
   "Explore feature" [shape=box];
-  "Identify test surface" [shape=box];
   "Write test script" [shape=box];
-  "Set up infra (local or SSH tunnels)" [shape=box];
+  "Set up infra" [shape=box];
   "Run tests" [shape=box];
   "Fix failures" [shape=box];
   "All green" [shape=doublecircle];
 
-  "User requests e2e test" -> "Ask: local or dev server?";
+  "User requests e2e test" -> "Project config exists?";
+  "Project config exists?" -> "Bootstrap: explore + interview" [label="no"];
+  "Project config exists?" -> "Ask: local or dev server?" [label="yes"];
+  "Bootstrap: explore + interview" -> "Write project config file";
+  "Write project config file" -> "Ask: local or dev server?";
   "Ask: local or dev server?" -> "Collect dev server config" [label="dev server"];
-  "Ask: local or dev server?" -> "Identify backend (vpay vs veil)" [label="local"];
-  "Collect dev server config" -> "Identify backend (vpay vs veil)";
-  "Identify backend (vpay vs veil)" -> "Explore feature";
-  "Explore feature" -> "Identify test surface";
-  "Identify test surface" -> "Write test script";
-  "Write test script" -> "Set up infra (local or SSH tunnels)";
-  "Set up infra (local or SSH tunnels)" -> "Run tests";
+  "Ask: local or dev server?" -> "Explore feature" [label="local"];
+  "Collect dev server config" -> "Explore feature";
+  "Explore feature" -> "Write test script";
+  "Write test script" -> "Set up infra";
+  "Set up infra" -> "Run tests";
   "Run tests" -> "Fix failures" [label="failures"];
   "Run tests" -> "All green" [label="pass"];
   "Fix failures" -> "Run tests";
 }
 ```
 
-## Phase 0: Choose Test Target (REQUIRED FIRST STEP)
+## Phase 0: Load or Bootstrap Project Config
 
-**Before doing anything else** — including feature exploration — ask the user where the tests should run. Use the `AskUserQuestion` tool (do NOT assume or default).
+**Always run first.** Determine the project slug and config path:
 
-**Question 1 — Target environment:**
+```bash
+SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+CONFIG=~/.claude/skills/e2e-test-feature/projects/$SLUG.md
+```
+
+**If the file exists:** read it, hold its contents in mind, and skip to Phase 0.5.
+
+**If it does NOT exist:** run the bootstrap interview below, then write the file, then continue.
+
+### Bootstrap: Auto-Explore First
+
+Before asking the user anything, scan the repo to make educated guesses (`ls`, `grep`, read package manifests). Aim to *confirm* findings with the user rather than ask blind questions.
+
+Detect:
+- **Stack** — look for `go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`, `Gemfile`, `pom.xml`.
+- **Web framework** — grep the entry point for `echo`, `gin`, `fiber`, `express`, `fastapi`, `axum`, etc.
+- **Handlers / routes directory** — `find . -type d -name 'handler*' -o -name 'route*' -o -name 'controller*'`.
+- **Migrations directory** — look for `migrations/`, `db/migrate/`, `*.sql` with sequential prefixes.
+- **DB driver** — grep imports for `pgx`, `pg`, `psycopg`, `sqlx`, `sqlalchemy`, etc.
+- **Queue / streams** — grep for `redis`, `ioredis`, `kafka`, `nats`, `rabbit`, `sqs`.
+- **Existing test scripts** — `find . -type d -name 'test-scripts' -o -name 'e2e' -o -name 'integration'`.
+- **Auth scheme** — grep for `jwt`, `Bearer`, `API_KEY`, `Authorization`.
+
+### Bootstrap: Interview
+
+Use `AskUserQuestion` for each section. Use auto-explore findings as defaults. Group related questions to keep it short.
+
+Ask for:
+
+1. **Test target options** — does this project have both local and remote (dev/staging) test targets, or only one?
+2. **Dev server access (if applicable)** — SSH host alias in `~/.ssh/config`, key path, what services need tunnels (DB, Redis, API?), default tunnel ports.
+3. **Database** — driver, connection string template (use `$DB_PASSWORD` style env-var refs, **never inline secrets**), name of the DB on the dev server.
+4. **Queue / streams** — host, port, password env var name, stream / topic naming conventions.
+5. **API** — base URL for local and remote, port.
+6. **Auth** — admin auth scheme (JWT? API key? both?). If JWT: signing algorithm, where the signing key lives on the dev server, which user IDs are admins.
+7. **Test script conventions** — where they live in the repo (`test-scripts/e2e-{feature}/`?), language (JS / Python / Go?), test runner.
+8. **Known gotchas** — anything the user already knows trips up e2e tests in this codebase (enum quirks, FK ordering, DB driver quirks, status string casing, etc.). One free-text question.
+
+### Bootstrap: Write the Config File
+
+Write to `~/.claude/skills/e2e-test-feature/projects/<slug>.md` using this template. Create the parent dir if needed.
+
+```markdown
+# e2e-test-feature config — <slug>
+
+Generated by the e2e-test-feature skill. Safe to edit by hand; the skill re-reads it every run.
+
+## Stack
+- Language: <go|node|python|...>
+- Web framework: <echo|express|fastapi|...>
+- DB driver: <pgx|pg|psycopg|...>
+- Queue: <redis-streams|kafka|...>
+
+## Paths
+- Handlers: `<path>`
+- Route registration: `<path>`
+- Migrations: `<path>`
+- Queries: `<path>`
+- Test scripts: `<path>` (convention: `<path>/e2e-{feature}/`)
+
+## Test target: local
+- API: `http://localhost:<port>`
+- DB connection: `<connection string with $ENV_VARS>`
+- Queue host/port: `localhost:<port>`
+- Notes: <how to start the local stack>
+
+## Test target: dev server
+- SSH host alias: `<alias>`
+- SSH key: `~/.ssh/<key>`
+- Tunnels:
+  - DB: `ssh -f -N -L <local>:<remote_host>:<remote_port> <alias>`
+  - Queue: `ssh -f -N -L <local>:<remote_host>:<remote_port> <alias>`
+  - API (if firewalled): `ssh -f -N -L <local>:localhost:<remote_port> <alias>`
+- DB connection: `<connection string with $ENV_VARS>`
+- Queue host/port: `localhost:<tunnel_port>`, password env: `$QUEUE_PASSWORD`
+- API: `http://localhost:<tunnel_or_local_port>`
+
+## Auth
+- Admin scheme: <jwt|api-key|both>
+- Admin user IDs: <list>
+- (JWT) Signing algorithm: <RS256|HS256|...>
+- (JWT) Server signing key path: `<path on dev server>`
+- (JWT) Token generator: <inline code snippet or path>
+
+## Required env vars
+- `DB_PASSWORD` — Postgres password
+- `QUEUE_PASSWORD` — Redis/Kafka/etc password
+- `ADMIN_API_KEY` — admin API key (if used)
+- _(add any others — never inline secrets in this file)_
+
+## Known gotchas
+- <bullet list of project-specific quirks>
+```
+
+Confirm the file path with the user after writing.
+
+## Phase 0.5: Choose Test Target
+
+**Always ask, even if a config exists** — the project may support both. Use `AskUserQuestion`:
 
 > Where should the e2e tests run?
-> - **Local** — Postgres, Redis, and the API all running on this machine (docker-compose or natively). No SSH tunnels needed.
-> - **Dev server** — Connect to the remote dev DB/Redis via SSH tunnels and either run the API locally against the tunnel (vpay) or hit the remote API via tunnel (veil).
+> - **Local** — services on this machine
+> - **Dev server** — connect via SSH tunnels (per the config file)
 
-**If the user picks "dev server"**, ask a follow-up to collect what's needed. Before asking, check whether the defaults in Phase 3 still apply (SSH host in `~/.ssh/config`, DB password, admin user IDs) — if so, present them as defaults the user can confirm or override rather than re-entering from scratch.
+If dev server, surface the values from the config file as defaults the user can confirm or override (ports, SSH host, admin user ID to mint JWT for, whether to fetch the JWT signing key live).
 
-**Question 2 (dev server only) — Connection details:**
-
-Ask for each item the skill cannot infer:
-- **SSH host alias** (default: `vpay` or `veil-dev` depending on backend — confirm)
-- **Local tunnel ports** if defaults clash (default: `15434` for Postgres, `16379` for Redis, `18085` for veil API)
-- **DB password / Redis password** if rotated since this skill was written
-- **Which admin user ID** to mint the JWT for (default: first ID listed in Phase 3 for that backend)
-- **Whether to fetch the JWT private key live** from the server (required for veil; required for vpay unless one is already on disk)
-
-Record the answers and use them when filling in `CONFIG` in Phase 2 and the tunnel commands in Phase 3.
-
-**If the user picks "local"**, skip the SSH tunnel section of Phase 3 entirely and point `CONFIG` at the local services (typically `localhost:5432` Postgres, `localhost:6379` Redis, `localhost:8080` API). Admin JWT can be minted with the local dev key.
-
-**Do NOT skip Phase 0.** Defaulting to dev server has caused wasted setup time and accidental writes to staging data. Always ask.
+**Do NOT skip Phase 0.5.** Defaulting silently to one target has caused wasted setup and accidental writes to staging data.
 
 ## Phase 1: Feature Discovery
 
-Before writing any test code, thoroughly explore the feature:
+Using paths from the config file, read the feature's:
 
-1. **Which backend** — Check the working directory path to determine vpay vs veil. Use the correct server config from Phase 3.
-
-2. **API Endpoints** — Read the handler file(s) to understand:
-   - Request/response shapes
-   - Validation rules
-   - Auth requirements (JWT vs API key vs public)
-   - Error codes returned
-
-3. **Database Changes** — Check:
-   - New migrations (what tables/columns/enums were added)
-   - SQL queries in `shared/db/queries/` for the feature
-   - Foreign key constraints (critical for test data)
-   - Enum types (need `::text` cast for LIKE in Postgres)
-
-4. **Workers** — If the feature has background processing:
-   - What Redis stream/consumer group it uses
-   - What job payload shape it expects
-   - What DB records it creates/updates
-   - What external services it calls (need to simulate or skip)
-
-5. **Route Registration** — Check `core-api/internal/handler/register.go`:
-   - Which middleware group the routes are under
-   - Admin routes need JWT — valid admin user IDs differ per backend (see Phase 3)
-   - API key auth only works on specific routes (not the admin group)
+1. **API handlers** — request/response shapes, validation, auth requirements, error codes.
+2. **Database changes** — new migrations, queries, FK constraints, enum types (Postgres enums need `::text` cast for `LIKE`).
+3. **Workers** — queue/stream + consumer group, payload shape, side effects, external calls (to simulate or skip).
+4. **Route registration** — which middleware group, which auth scheme applies.
 
 ## Phase 2: Test Script Structure
 
-Place tests in `test-scripts/e2e-{feature-name}/`:
+Place tests in the configured test-scripts directory under `e2e-{feature-name}/`. Minimum files:
 
 ```
-test-scripts/e2e-{feature-name}/
-├── package.json          (pg, ioredis as deps, type: module)
-├── test-{feature}.js     (main test script)
-└── README.md             (how to run)
+e2e-{feature-name}/
+├── <manifest>             (package.json / requirements.txt / etc)
+├── test-{feature}.<ext>   (main test script)
+└── README.md              (how to run)
 ```
 
-### Template Structure
+**Universal patterns:**
 
-Use the correct DB name and API URL for the backend (see Phase 3 for per-backend values):
-
-```javascript
-import pg from 'pg';
-import Redis from 'ioredis';
-const { Pool } = pg;
-
-const CONFIG = {
-  apiUrl: process.env.API_URL || 'http://localhost:8080',
-  adminToken: process.env.ADMIN_JWT_TOKEN || '<generate — see Phase 3>',
-  databaseUrl: process.env.DATABASE_URL || 'postgres://postgres:<password>@localhost:15434/<dbname>?sslmode=disable',
-  redisHost: process.env.REDIS_HOST || 'localhost',
-  redisPort: parseInt(process.env.REDIS_PORT || '16379'),
-  redisPassword: process.env.REDIS_PASSWORD || '<redis-password>',
-};
-```
-
-### Key Patterns
-
-- **Admin auth**: Use JWT Bearer token (not API key — admin group requires JWT)
-- **JWT token**: Must be signed with the server's own RSA private key — see Phase 3 for how to fetch it
-- **DB bigint handling**: Always `Number()` wrap pg bigint results before using in API requests
-- **Enum LIKE queries**: Use `column::text LIKE 'pattern%'` (not bare LIKE on enums)
-- **FK constraints**: Use real IDs from existing data, don't invent fake numeric IDs
-- **Cleanup**: Always DELETE test records in finally/cleanup blocks
-- **Skip gracefully**: Throw `new Error('SKIP: reason')` when preconditions aren't met
+- **Read secrets from env vars** matching the names in the config file. Never inline.
+- **Use real foreign-key references** — query the DB for existing IDs rather than inventing them.
+- **Cast enums to text** in `LIKE` queries on Postgres.
+- **Wrap bigint** results from the DB driver in `Number()` / equivalent before sending in JSON.
+- **Cleanup** test rows in `finally` / equivalent. Always.
+- **Skip gracefully** with a clear "SKIP: <reason>" message when preconditions aren't met.
+- **Mint admin auth** using the recipe in the config file. If JWT signing requires the server's key, **ask the user for permission** before SSH'ing to fetch it, and delete the local copy immediately after use.
 
 ## Phase 3: Infrastructure Setup
 
-### Identify the Backend
+Drive everything from the config file.
 
-| Repo path contains | Backend | SSH host | Admin user IDs |
-|--------------------|---------|----------|----------------|
-| `vpay-backend` | vpay | `vpay` | _(ask your team lead — see `local.env.example`)_ |
-| `veil-backend` | veil | `veil-dev` | _(ask your team lead — see `local.env.example`)_ |
+- **Local:** start the project's local stack per its README; verify each service is reachable.
+- **Dev server:** open each tunnel listed in the config; verify with a `psql` / `redis-cli` / `curl` probe before running the test.
 
----
-
-### vpay Backend
-
-SSH host `vpay` is defined in `~/.ssh/config` — key at `~/.ssh/vpay-dev`.
-
-**SSH Tunnels:**
-```bash
-# Postgres (Docker maps 5432 → 5434 on all interfaces, 0.0.0.0 is the correct tunnel target)
-ssh -f -N -L 15434:0.0.0.0:5434 vpay
-
-# Redis
-ssh -f -N -L 16379:0.0.0.0:6379 vpay
-```
-
-**DB connection:**
-```
-postgres://postgres:<DB_PASSWORD>@localhost:15434/vpay?sslmode=disable
-```
-
-**Redis password:** `<REDIS_PASSWORD>`
-
-**API:** Run core-api locally connected to the tunnel:
-```bash
-set -a && source .env.local && set +a
-export DATABASE_URL="postgres://postgres:<DB_PASSWORD>@localhost:15434/vpay?sslmode=disable"
-export REDIS_HOST=localhost REDIS_PORT=16379 REDIS_PASSWORD=<REDIS_PASSWORD>
-export SERVER_PORT=8080
-export ADMIN_API_KEY=<ADMIN_API_KEY>
-go run ./core-api/cmd/api
-```
-`CONFIG.apiUrl = 'http://localhost:8080'`
-
----
-
-### veil Backend
-
-SSH host `veil-dev` is defined in `~/.ssh/config` — key at `~/.ssh/veil-dev`.
-
-**SSH Tunnels:**
-```bash
-# Postgres (bound to 127.0.0.1 on the remote — use 127.0.0.1 as tunnel target, NOT 0.0.0.0)
-ssh -f -N -L 15434:127.0.0.1:5434 veil-dev
-
-# Redis
-ssh -f -N -L 16379:localhost:6379 veil-dev
-
-# API (port 8085 is firewalled externally — MUST tunnel, cannot hit it directly)
-ssh -f -N -L 18085:localhost:8085 veil-dev
-```
-
-**DB connection:**
-```
-postgres://postgres:<DB_PASSWORD>@localhost:15434/veil?sslmode=disable
-```
-
-**Redis password:** `<REDIS_PASSWORD>`
-
-**API:** The veil API runs on the remote server via Docker (not locally). After the tunnel above:
-`CONFIG.apiUrl = 'http://localhost:18085'`
-
-The compose file is `docker-compose.dev.yml`, service `veil-core-api` (container `veil-core-api-dev`).
-To restart after a code push: `ssh veil-dev "cd veil-backend && git pull && sudo docker compose -f docker-compose.dev.yml up -d --build veil-core-api"`
-
----
-
-### Generating Admin JWT Token
-
-**IMPORTANT:** The token MUST be signed with the server's own RSA private key. Tokens generated with local dev keys are rejected by the remote server. Never hardcode or save the private key — always fetch it live from the server with explicit user permission:
-
-```bash
-# Ask the user for permission first, then fetch:
-ssh <host> "sudo cat /path/to/keys/private.pem" > /tmp/server_private.pem
-```
-
-Key paths:
-- **vpay**: `/home/vpay/vpay-backend/keys/private.pem` (or check `~/.env.local` for `JWT_PRIVATE_KEY_PATH`)
-- **veil**: `/home/fmd/veil-backend/keys/private.pem`
-
-After fetching the key, write a token generator at `/tmp/gen_admin_token.go` and run it from the repo root:
-
-**vpay token generator:**
-```go
-// /tmp/gen_admin_token.go
-package main
-
-import (
-  "fmt"
-  "time"
-  jwtlib "github.com/golang-jwt/jwt/v5"
-  "github.com/VPay-Fund/vpay-backend/shared/pkg/jwt"
-)
-
-func main() {
-  signer, _ := jwt.NewRSASigner("/tmp/server_private.pem")
-  svc := jwt.New(jwt.Config{Signer: signer, AccessTTL: 24 * time.Hour})
-  claims := jwt.Claims{
-    UserID: <ADMIN_USER_ID>, Username: "admin", Email: "<ADMIN_EMAIL>",
-    RegisteredClaims: jwtlib.RegisteredClaims{
-      ExpiresAt: jwtlib.NewNumericDate(time.Now().Add(24 * time.Hour)),
-    },
-  }
-  access, _, _ := svc.IssuePair(claims)
-  fmt.Print(access)
-}
-```
-
-**veil token generator:**
-```go
-// /tmp/gen_admin_token.go
-package main
-
-import (
-  "fmt"
-  "time"
-  jwtlib "github.com/golang-jwt/jwt/v5"
-  "github.com/VPay-Fund/vpay-backend/shared/pkg/jwt"
-)
-
-func main() {
-  signer, _ := jwt.NewRSASigner("/tmp/server_private.pem")
-  svc := jwt.New(jwt.Config{Signer: signer, AccessTTL: 24 * time.Hour})
-  claims := jwt.Claims{
-    UserID: <ADMIN_USER_ID>, Username: "admin", Email: "<ADMIN_EMAIL>",
-    RegisteredClaims: jwtlib.RegisteredClaims{
-      ExpiresAt: jwtlib.NewNumericDate(time.Now().Add(24 * time.Hour)),
-    },
-  }
-  access, _, _ := svc.IssuePair(claims)
-  fmt.Print(access)
-}
-```
-
-Run from repo root (so go.work resolves): `go run /tmp/gen_admin_token.go`
-
-Delete the key file after token generation: `rm /tmp/server_private.pem`
+Never commit fetched signing keys, tunnel scripts containing passwords, or generated JWTs.
 
 ## Phase 4: Test Categories
 
-Every e2e test should cover these dimensions:
+Every e2e test covers:
 
-### API Contract Tests
-- Happy path (200/201 responses)
-- Validation errors (400)
-- Auth errors (401/403)
-- Not found (404)
-- Conflict/duplicate (409)
-- Response shape matches expected
-
-### Database Verification
-- Records created with correct values
-- Status transitions happen correctly
-- Constraints enforced (unique, FK, check)
-- Cleanup doesn't leave orphaned data
-
-### Worker Logic Simulation
-- Replicate the worker's calculation at DB level
-- Verify the math (amounts, percentages, caps)
-- Test edge cases (zero values, negative guards, null handling)
-- Publish test messages to Redis streams and clean up
-
-### Integration Tests
-- Multiple components working together
-- One operation doesn't break another
-- Revocation/removal properly cascades
+- **API contract** — happy path, validation errors (400), auth errors (401/403), not-found (404), conflicts (409), response shape.
+- **DB verification** — records created with correct values, status transitions, constraints enforced (unique, FK, check), no orphaned data after cleanup.
+- **Worker logic** — replicate the worker's calculation at DB level; verify math (amounts, percentages, caps); edge cases (zero, negative guards, null); publish test messages to the queue and clean up.
+- **Integration** — multiple components together; one operation doesn't break another; revocation cascades properly.
 
 ## Phase 5: Running & Iterating
 
-1. Run the tests: `node test-{feature}.js`
-2. Fix failures iteratively (common issues below)
-3. Commit when all pass
-4. Push and note any skipped tests with reason
+1. Run the script with env vars exported.
+2. Fix failures one at a time. Add any new project-specific gotcha you discover to the **Known gotchas** section of the project config file — this is how the skill learns over time.
+3. Commit only when all pass.
 
-### Common Gotchas
+## Updating the Project Config
 
-| Issue | Fix |
-|-------|-----|
-| 401 on admin endpoints | Use JWT Bearer (not API key) — admin group requires JWT middleware |
-| 401 even with valid-looking JWT | Token was signed with local keys, not server's key — re-fetch server key and regenerate |
-| `column does not exist` | Migration not applied — run the SQL manually on staging |
-| `operator ~~ unknown` | Enum type needs `::text` cast for LIKE |
-| bigint as string from pg | Wrap with `Number()` before passing to JSON bodies |
-| FK constraint violation | Use real IDs from existing transactions/users |
-| `UNIQUE constraint` | Clean up test data from previous runs before inserting |
-| Card status mismatch | DB uses 'approved' not 'ACTIVE' — check actual values |
-| Referral pair has no topups | Query for pairs WITH topups using JOIN |
-| DB connection refused on veil | Use `127.0.0.1:5434` as tunnel target (not `0.0.0.0`) — veil postgres is bound to 127.0.0.1 only |
-| API connection refused on veil | Port 8085 is firewalled — must SSH tunnel: `ssh -f -N -L 18085:localhost:8085 veil-dev` |
-| Wrong database on veil tunnel | DB name is `veil` (not `vpay`) — check connection string |
-| Stale container after push | veil runs in Docker, must `docker compose up -d --build` after `git pull` on the server |
-| pgx JSONB `->` returns wrong type | pgx v5 returns JSONB from `->` as `map[string]interface{}`, not `[]byte` — handle in type switch with `json.Marshal` fallback |
-| Unknown JSON keys silently accepted | `echo.Bind()` drops unknown fields — use `json.RawMessage` + `ParseBenefits` for extensible JSONB fields |
+The config file is editable by hand and re-read every run. If the user says "the SSH host changed" or "we moved migrations" or "add this gotcha":
+
+1. Open the project config file.
+2. Make the targeted edit.
+3. Continue.
+
+No regeneration needed.
 
 ## Checklist
 
-Before marking the skill complete:
-
-- [ ] **Phase 0 done:** Asked the user local vs dev server; if dev server, collected SSH host / ports / passwords / admin user ID / JWT key handling
-- [ ] Backend identified (vpay vs veil) — correct server, DB name, admin user IDs
-- [ ] Feature explored (APIs, DB, workers, routes)
-- [ ] Test script created in `test-scripts/e2e-{name}/`
-- [ ] package.json with `pg` and `ioredis` deps (+ `type: module`)
-- [ ] README.md with setup + run instructions
-- [ ] SSH tunnels established and verified (DB, Redis, and API if veil)
-- [ ] User permission granted to read server JWT private key via SSH
-- [ ] Admin JWT token generated with server's own RSA key, temp key file deleted after
+- [ ] **Phase 0:** Project config file located (or bootstrapped and written, with user-confirmed path)
+- [ ] **Phase 0.5:** Asked user local vs dev server; collected per-run overrides
+- [ ] Feature explored using paths from config
+- [ ] Test script created in the configured directory
+- [ ] All secrets read from env vars (none inlined)
+- [ ] Infra reachable (local services or SSH tunnels probed)
+- [ ] Admin auth minted per the config's recipe; any fetched signing key deleted
 - [ ] All tests passing (0 failures)
-- [ ] Test data cleaned up after each test (including leaked data from failed runs)
+- [ ] Test data cleaned up
+- [ ] New gotchas (if any) appended to the project config file
 - [ ] Committed to the branch
